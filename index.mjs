@@ -30,8 +30,18 @@ const apiKey = auth => auth?.key ?? auth?.access ?? ""
 
 export const IosiosaiPlugin = async (input = {}, options = {}) => {
   const fetchImpl = options.fetch ?? input.fetch ?? globalThis.fetch
-  const flag = (key, fallback) => typeof options[key] === "boolean" ? options[key]
-    : typeof input.magpie?.option === "function" ? input.magpie.option(PROVIDER, key) : fallback
+  const flag = (key, fallback, legacyKey) => {
+    if (typeof options[key] === "boolean") return options[key]
+    if (legacyKey && typeof options[legacyKey] === "boolean") return options[legacyKey]
+    if (typeof input.magpie?.options === "function") {
+      const all = input.magpie.options(PROVIDER)
+      if (typeof all?.[key] === "boolean") return all[key]
+    }
+    if (typeof input.magpie?.option === "function") {
+      return input.magpie.option(PROVIDER, key) === true
+    }
+    return fallback
+  }
   const baseUrl = new URL(options.baseUrl ?? `${API_SITE}/v1`).href.replace(/\/+$/, "")
   const panelBase = new URL(options.panelBaseUrl ?? PANEL_SITE).href.replace(/\/+$/, "")
   const userAgent = UA_PRESETS[options.userAgent] ?? options.userAgent
@@ -72,7 +82,7 @@ export const IosiosaiPlugin = async (input = {}, options = {}) => {
     const profile = verifiedProfile ?? await api.profile(session.access_token, signal)
     const previous = signingIn.get(profile.id) ?? Promise.resolve()
     const work = previous.catch(() => {}).then(async () => {
-      const available = await groupRoutes(session.access_token, explicitKey, !explicitKey && flag("createKeysOnLogin", true), signal)
+      const available = await groupRoutes(session.access_token, explicitKey, !explicitKey && flag("create_keys_on_login", true, "createKeysOnLogin"), signal)
       const primaryGroup = available.groups.find(group => available.groupKeys[group.id] === explicitKey)?.id ??
         available.groups.find(group => available.groupKeys[group.id])?.id
       let key = explicitKey || (primaryGroup ? available.groupKeys[primaryGroup] : "")
@@ -182,7 +192,7 @@ export const IosiosaiPlugin = async (input = {}, options = {}) => {
       for (;;) {
         const selection = queue.shift()
         if (!selection) return
-        const support = flag("probeToolSupport", false) ? await probe(selection.key, selection.model.id, signal) : undefined
+        const support = flag("probe_tool_support", false, "probeToolSupport") ? await probe(selection.key, selection.model.id, signal) : undefined
         result[selection.model.id] = modelEntry(selection.model, baseUrl, selection.group, support, !selection.group || funded(selection.group))
       }
     }))
@@ -228,7 +238,7 @@ export const IosiosaiPlugin = async (input = {}, options = {}) => {
         const modelScope = limitScope(baseUrl, key, original.model, "model")
         const packed = async () => ({
           ...original,
-          input: !flag("historyPacking", true) || !Array.isArray(original.input) ? original.input :
+          input: !flag("history_packing", true, "historyPacking") || !Array.isArray(original.input) ? original.input :
             packHistory(original.input, { user: await cache.get(userScope), model: await cache.get(modelScope) }),
         })
         let body = await packed()
@@ -258,7 +268,7 @@ export const IosiosaiPlugin = async (input = {}, options = {}) => {
             continue
           }
           if (feedback) await remember(feedback)
-          if (!feedback || retriedHistory || hasOutput || !flag("historyPacking", true) || !Array.isArray(original.input)) return inspected.response
+          if (!feedback || retriedHistory || hasOutput || !flag("history_packing", true, "historyPacking") || !Array.isArray(original.input)) return inspected.response
           const retry = await packed()
           const count = records => feedback.metric === "model" ? modelRecordCount(records) : records.filter(record => record.role === "user").length
           if (count(retry.input) >= count(body.input)) return inspected.response
@@ -400,9 +410,9 @@ export const IosiosaiPlugin = async (input = {}, options = {}) => {
         return undefined
       },
       options: [
-        { key: "historyPacking", label: "长会话历史封装", description: "仅在遇到明确轮次上限错误时自动归档较早历史并重试一次。", default: true, placement: "top" },
-        { key: "createKeysOnLogin", label: "登录时补建分组密钥", description: "网页登录时为尚无密钥的可用分组自动创建 API Key。", default: true, placement: "top" },
-        { key: "probeToolSupport", label: "刷新模型时探测工具能力", description: "手动刷新模型列表时发送短请求实测函数调用能力（默认关闭）。", default: false },
+        { key: "history_packing", label: "长会话历史封装", description: "仅在遇到明确轮次上限错误时自动归档较早历史并重试一次。", default: true, placement: "top" },
+        { key: "create_keys_on_login", label: "登录时补建分组密钥", description: "网页登录时为尚无密钥的可用分组自动创建 API Key。", default: true, placement: "top" },
+        { key: "probe_tool_support", label: "刷新模型时探测工具能力", description: "手动刷新模型列表时发送短请求实测函数调用能力（默认关闭）。", default: false },
       ],
       loader,
       usage,

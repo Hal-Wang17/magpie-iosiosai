@@ -457,6 +457,14 @@ test("IosiosaiPlugin end-to-end: email/password + Telegram login, models, usage 
     const c = siteClient("https://api.duduplus.cv", "https://api.duduplus.cv/v1", undefined, mockFetch)
     const prof = await c.profile("panel_jwt_token_123")
     assert.equal(prof.balance, 14.5)
+
+    // Agent2API optionDefinitions contract: every auth.options[].key must match /^[a-z0-9_-]{1,40}$/
+    const OPTION_KEY_RE = /^[a-z0-9_-]{1,40}$/
+    assert.ok(Array.isArray(plugin.auth.options) && plugin.auth.options.length === 3)
+    for (const opt of plugin.auth.options) {
+      assert.match(opt.key, OPTION_KEY_RE, `option key "${opt.key}" must be lowercase snake/kebab case`)
+      assert.ok(typeof opt.label === "string" && opt.label.length > 0 && opt.label.length <= 60)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
