@@ -210,30 +210,64 @@ export const IosiosaiPlugin = async (input = {}, options = {}) => {
     const auth = await getAuth()
     if (!apiKey(auth)) return {}
     return {
+      // Do not return a fixed baseURL here: each model family declares its own
+      // versioned base (…/v1 or …/v1beta) in model.api.url.
       apiKey: apiKey(auth),
-      baseURL: baseUrl,
       async fetch(target, init = {}) {
         const request = target instanceof Request ? target : undefined
         const url = new URL(request?.url ?? String(target), baseUrl + "/")
         const headers = new Headers(init.headers ?? request?.headers)
-        headers.delete("authorization")
-        headers.delete("x-api-key")
-        headers.delete("x-goog-api-key")
+        for (const name of ["authorization", "x-api-key", "x-goog-api-key", "cookie", "new-api-user"]) headers.delete(name)
         if (url.origin !== new URL(baseUrl).origin) return fetchImpl(request ?? url, { ...init, headers, redirect: "manual" })
         const current = await getAuth()
         const source = init.body ?? (request?.body ? await request.clone().text() : undefined)
         const json = source !== undefined && (typeof source === "string" || source instanceof Uint8Array || source instanceof ArrayBuffer) &&
           !headers.get("content-type")?.includes("multipart")
-        const parsed = json ? JSON.parse(typeof source === "string" ? source : new TextDecoder().decode(source)) : undefined
+        let parsed
+        if (json) { try { parsed = JSON.parse(typeof source === "string" ? source : new TextDecoder().decode(source)) } catch { parsed = undefined } }
+        // Gemini native bodies do not repeat `model`; it lives in /models/<id>:<action>.
+        const modelFromPath = decodeURIComponent(url.pathname.match(/\/models\/([^:/]+(?:\/[^:/]+)?):/)?.[1] ?? "")
+        const modelId = parsed?.model ?? (modelFromPath || undefined)
         const routing = routes.get(scopeOf(current)) ?? current.metadata
-        const group = routing?.modelGroups?.[parsed?.model]
-        const key = group ? routing.groupKeys[group] : apiKey(current)
+        const group = modelId ? routing?.modelGroups?.[modelId] : undefined
+        const key = (group ? routing.groupKeys?.[group] : undefined) || apiKey(current)
         if (!key) throw new Error("此模型的分组密钥不可用，请刷新模型列表或重新登录 IOSIOSAI")
+        const method = init.method ?? request?.method ?? (source === undefined ? "GET" : "POST")
+        const settings = { ...init, method, signal: init.signal ?? request?.signal, headers, redirect: "manual" }
+        const original = parsed && /\/responses\/?$/.test(url.pathname) && "input" in parsed ? normalizeResponses(parsed) : undefined
+        if (!original) {
+          // Non-Responses families (Anthropic / Gemini / Chat Completions) keep their native wire format.
+          const targetUrl = new URL(url)
+          const isAnthropic = /\/(?:v1\/)?messages\/?$/i.test(url.pathname)
+          const isGemini = /(?:\/v1(?:beta)?)?\/models\/.+:(?:streamGenerateContent|generateContent|countTokens)$/i.test(url.pathname)
+          if (isGemini && !targetUrl.pathname.startsWith("/v1beta/")) {
+            targetUrl.pathname = "/v1beta" + targetUrl.pathname.replace(/^\/v1/, "")
+          } else if (isAnthropic && !targetUrl.pathname.startsWith("/v1/")) {
+            targetUrl.pathname = "/v1" + targetUrl.pathname
+          }
+          headers.delete("content-length")
+          let body = source
+          if (isAnthropic) {
+            headers.set("x-api-key", key)
+            headers.set("authorization", `Bearer ${key}`)
+            if (!headers.get("anthropic-version")) headers.set("anthropic-version", "2023-06-01")
+            const ua = headers.get("user-agent") ?? ""
+            if (!ua.startsWith("claude-cli/")) {
+              headers.set("user-agent", userAgent?.startsWith("claude-cli/") ? userAgent : UA_PRESETS.claude)
+            }
+          } else if (isGemini) {
+            headers.set("x-goog-api-key", key)
+            headers.set("authorization", `Bearer ${key}`)
+            if (targetUrl.searchParams.get("alt") === "sse") headers.set("accept", "text/event-stream")
+          } else {
+            headers.set("authorization", `Bearer ${key}`)
+            if (userAgent) headers.set("user-agent", userAgent)
+          }
+          return fetchImpl(targetUrl, { ...settings, body: body })
+        }
         headers.set("authorization", `Bearer ${key}`)
         if (userAgent) headers.set("user-agent", userAgent)
-        const settings = { ...init, signal: init.signal ?? request?.signal, headers, redirect: "manual" }
-        const original = parsed && /\/responses\/?$/.test(url.pathname) && "input" in parsed ? normalizeResponses(parsed) : undefined
-        if (!original) return fetchImpl(request ?? url, { ...settings, body: source })
+
         const userScope = limitScope(baseUrl, key, original.model, "user")
         const modelScope = limitScope(baseUrl, key, original.model, "model")
         const packed = async () => ({
@@ -253,7 +287,7 @@ export const IosiosaiPlugin = async (input = {}, options = {}) => {
             const budget = feedback.limit === undefined ? Math.max(0, Math.floor(Math.min(feedback.rejectedAt, sentModels) / 2) - 5) : Math.max(0, feedback.limit - 5)
             await cache.remember(modelScope, "model", budget)
           }
-          const upstream = await fetchImpl(request ?? url, { ...settings, body: JSON.stringify(body) })
+          const upstream = await fetchImpl(url, { ...settings, body: JSON.stringify(body) })
           const inspected = await inspectStream(upstream, remember, { peek: !retriedHistory || !retriedUserAgent })
           const stream = inspected.response.headers.get("content-type")?.includes("text/event-stream")
           const payload = !stream && (!upstream.ok || upstream.headers.get("content-type")?.includes("json"))

@@ -1,6 +1,6 @@
 {
   "name": "magpie-iosiosai",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "IOSIOSAI (api.duduplus.cv) provider plugin for Magpie & Agent2API: email/password, browser, web-token, API key & Telegram login, @iosiosai_bot daily check-in and automatic redeem-code to balance conversion.",
   "type": "module",
   "main": "./index.mjs",
